@@ -1,8 +1,6 @@
-// The Windows button at the far left of the dock, right against the app icons, and its menu laid out
-// like the Windows 11 Start menu in glass: app search on top, the Lucent pins as an « Épinglé » grid,
-// option rows with liquid glass switches (network, Bluetooth, Mode Clear, Ambiance Musique, Do not
-// disturb) and Windows settings, and the user + power footer (lock, sleep, restart and shut down, the last two behind an
-// in-menu confirmation). Closes on an outside click or Escape.
+// The Windows button at the far left of the dock and its clean Start-style menu:
+// app search on top, pinned apps grid, a compact 4-tile quick controls strip (Network, Bluetooth,
+// Volume Mixer, Do Not Disturb), and a sober user + shortcuts + power footer.
 
 import {
   ArrowLeft,
@@ -13,8 +11,6 @@ import {
   EthernetPort,
   Lock,
   Moon,
-  Droplets,
-  Ellipsis,
   Gamepad2,
   Headphones,
   Keyboard,
@@ -22,14 +18,16 @@ import {
   Mouse,
   Plus,
   RefreshCw,
-  ScreenShare,
+  SlidersVertical,
   Smartphone,
+  Volume,
+  Volume1,
+  Volume2,
+  VolumeX,
   WifiHigh,
   WifiLow,
   WifiZero,
   MoonStar,
-  Music2,
-  PanelsTopLeft,
   Power,
   RotateCcw,
   Search,
@@ -39,6 +37,7 @@ import {
   User,
   Wifi,
   WifiOff,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
@@ -53,6 +52,7 @@ import { patchSettings, useSettings } from "../lib/hooks";
 import { acquireWinKey, canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { uninstallItem } from "../lib/uninstall";
 import { useRadios } from "../widgets/SystemWidgets";
+import { VolumeMixerPanel, useAudio, volumeLevel } from "../widgets/VolumeWidget";
 import { EXTENSIONS, StillFrame, mayAnimate } from "../widgets/MediaFrameWidget";
 import { useHub } from "../engine/DataHub";
 import { clamp } from "../lib/format";
@@ -61,12 +61,12 @@ import type { AppHit, BtDevice, ThemeId, WifiNetwork } from "../types/lucent";
 
 /** Icons share one stroke weight across the button and the menu. */
 const STROKE = 1.75;
-/** Start-menu surface: radius 24, padding 14 -> inner tiles and rows use 24 - 14 = 10. */
-const RADIUS = 24;
+/** Start-menu surface: radius 20, padding 14 -> inner tiles and rows use 10. */
+const RADIUS = 20;
 const PAD = 14;
-const INNER = RADIUS - PAD;
+const INNER = 10;
 /** Width of the Start-style menu (the native-options list keeps the same card). */
-const MENU_WIDTH = 540;
+const MENU_WIDTH = 500;
 /** Pinned grid: 6 columns x 2 rows, like the Windows 11 Start menu. */
 const PINNED_MAX = 12;
 
@@ -74,8 +74,8 @@ const SURFACE: CSSProperties = {
   borderRadius: RADIUS,
   padding: PAD,
   background: "var(--lb-menu)",
-  border: "1px solid rgb(255 255 255 / 0.14)",
-  boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.03), var(--lb-shadow)",
+  border: "1px solid rgb(255 255 255 / 0.11)",
+  boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.10), var(--lb-shadow)",
   backdropFilter: "blur(30px) saturate(170%)",
   WebkitBackdropFilter: "blur(30px) saturate(170%)",
 };
@@ -129,41 +129,84 @@ function AppCell({ name, iconKey, onClick, onContextMenu, active, testId }: { na
   );
 }
 
-/** One option at the bottom of the Start menu: icon, name and the liquid glass switch (or a chevron for
- *  links such as Ethernet / Windows settings). The whole row toggles; the switch mirrors it. */
-function OptionRow(props: { icon: LucideIcon; label: string; title: string; checked?: boolean | null; busy?: boolean; onClick: () => void; testId: string; onMore?: () => void; moreLabel?: string }) {
-  const { icon: Icon, label, title, checked, busy, onClick, testId, onMore, moreLabel } = props;
-  const isSwitch = checked !== undefined;
+/** Compact, native-style quick tile for the Start menu controls strip (no oversized switches). */
+function QuickTile(props: {
+  icon: LucideIcon;
+  label: string;
+  status: string;
+  title: string;
+  active?: boolean;
+  danger?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  onMore?: () => void;
+  moreLabel?: string;
+  testId: string;
+}) {
+  const { icon: Icon, label, status, title, active, danger, busy, disabled, onClick, onMore, moreLabel, testId } = props;
+  const surface: CSSProperties = active
+    ? {
+        background: "color-mix(in srgb, var(--lb-accent) 16%, transparent)",
+        boxShadow: "inset 0 0 0 1px color-mix(in srgb, var(--lb-accent) 34%, transparent)",
+      }
+    : {
+        background: "rgb(255 255 255 / 0.045)",
+        boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.07)",
+      };
+  const iconColor = danger ? "var(--lb-red)" : active ? "var(--lb-accent)" : "var(--lb-muted)";
   return (
     <div
       data-testid={testId}
-      title={title}
-      className="lb-row flex min-w-0 items-center gap-2.5 py-1.5 ps-2.5 pe-2"
-      style={{ borderRadius: INNER, background: "rgb(255 255 255 / 0.05)", boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.07)", opacity: busy ? 0.6 : 1 }}
+      className="flex min-w-0 flex-col overflow-hidden transition-colors"
+      style={{ borderRadius: INNER, ...surface, opacity: busy || disabled ? 0.55 : 1 }}
     >
-      <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: checked ? "var(--lb-accent)" : "var(--lb-muted)" }} />
-      <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{label}</span>
-      {onMore && (
-        <button data-testid={`${testId}-more`} className="lb-icon-btn lb-focus h-6 w-6 shrink-0" style={{ borderRadius: INNER - 4 }} aria-label={moreLabel} title={moreLabel} onClick={onMore}>
-          <Ellipsis size={15} strokeWidth={STROKE} />
+      <div className="flex items-center justify-between gap-1 ps-2.5 pe-1.5 pt-2">
+        <button
+          type="button"
+          title={title}
+          aria-label={title}
+          aria-pressed={active}
+          disabled={busy || disabled}
+          className="lb-focus flex min-w-0 flex-1 items-center border-none bg-transparent p-0 text-start"
+          onClick={onClick}
+        >
+          <Icon size={16} strokeWidth={STROKE} style={{ color: iconColor }} />
         </button>
-      )}
-      {isSwitch ? (
-        <LiquidGlassToggle size={20} label={label} onText="" offText="" checked={checked === true} disabled={busy || checked === null} onChange={onClick} />
-      ) : (
-        <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" style={{ borderRadius: INNER - 3 }} aria-label={title} onClick={onClick}>
-          <ChevronRight className="rtl-flip" size={15} strokeWidth={STROKE} />
-        </button>
-      )}
+        {onMore && (
+          <button
+            type="button"
+            data-testid={`${testId}-more`}
+            className="lb-icon-btn lb-focus h-5 w-5 shrink-0"
+            style={{ borderRadius: 6 }}
+            aria-label={moreLabel}
+            title={moreLabel}
+            onClick={onMore}
+          >
+            <ChevronRight className="rtl-flip" size={13} strokeWidth={STROKE} />
+          </button>
+        )}
+      </div>
+      <button
+        type="button"
+        title={title}
+        disabled={busy || disabled}
+        className="lb-focus flex min-w-0 flex-col border-none bg-transparent px-2.5 pb-2 pt-1.5 text-start"
+        style={{ color: "var(--lb-text)" }}
+        onClick={onClick}
+      >
+        <span className="w-full truncate text-[11.5px] font-medium leading-tight">{label}</span>
+        <span className="mt-0.5 w-full truncate text-[10.5px] leading-tight lb-muted">{status}</span>
+      </button>
     </div>
   );
 }
 
-/** Footer icon button (Lucent settings, native options, power). */
+/** Footer icon button (volume mixer, Windows settings, Lucent settings, native options, power). */
 function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean }) {
   return (
-    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
-      <Icon size={17} strokeWidth={STROKE} />
+    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus h-8 w-8" style={{ borderRadius: INNER - 1 }} onClick={onClick}>
+      <Icon size={16} strokeWidth={STROKE} />
     </button>
   );
 }
@@ -172,7 +215,7 @@ function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: 
 const WINX = [
   "apps", "power-options", "eventvwr", "system", "devmgmt", "network", "diskmgmt", "compmgmt", "terminal", "terminal-admin",
   null,
-  "taskmgr", "settings", "explorer", "search", "run",
+  "taskmgr", "volume-mixer", "settings", "explorer", "search", "run",
   null,
 ] as const;
 
@@ -465,12 +508,28 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
   );
 }
 
+function VolumeView({ onBack, openPage }: { onBack: () => void; openPage: (uri: string) => void }) {
+  const { t } = useI18n();
+  return (
+    <div role="dialog" aria-label={t("volume.mixer")} data-testid="volume-view">
+      <SubHeader title={t("volume.mixer")} onBack={onBack} />
+      <Separator />
+      <div className="px-1 py-1.5">
+        <VolumeMixerPanel active onOpenExternal={openPage} maxHeightClass="max-h-[300px]" />
+      </div>
+      <Separator />
+      <WinxRow testId="volume-win-settings" label={t("volume.soundSettings")} chevron onClick={() => openPage("ms-settings:sound")} />
+    </div>
+  );
+}
+
 function SystemMenuBody({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const settings = useSettings();
   const { state, toggle, busy, last } = useRadios();
+  const audio = useAudio();
   const [confirm, setConfirm] = useState<"restart" | "shutdown" | null>(null);
-  const [view, setView] = useState<"main" | "winx" | "wifi" | "bluetooth">("main");
+  const [view, setView] = useState<"main" | "winx" | "wifi" | "bluetooth" | "volume">("main");
   const [powerOpen, setPowerOpen] = useState(false);
   const [powerMenu, setPowerMenu] = useState(false);
   const [query, setQuery] = useState("");
@@ -534,9 +593,15 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
 
   const networkType = last?.networkType ?? "disconnected";
   const wifi = state("wifi");
+  const wifiShort = wifi === null ? t("sysmenu.unavailable") : networkType === "wifi" ? t("sysmenu.connected") : wifi ? t("sysmenu.on") : t("sysmenu.off");
   const wifiStatus = wifi === null ? t("sysmenu.unavailable") : networkType === "wifi" ? (last?.networkAdapter ? `${t("sysmenu.connected")} · ${last.networkAdapter}` : t("sysmenu.connected")) : wifi ? t("sysmenu.on") : t("sysmenu.off");
   const ethernet = networkType === "ethernet";
   const bluetooth = state("bluetooth");
+  const btShort = bluetooth === null ? t("sysmenu.unavailable") : bluetooth ? t("sysmenu.on") : t("sysmenu.off");
+  const volLevel = volumeLevel(audio.volume, audio.muted);
+  const VolIcon: LucideIcon = !audio.available || volLevel === "muted" ? VolumeX : volLevel === "low" ? Volume : volLevel === "medium" ? Volume1 : Volume2;
+  const volShort = !audio.available ? t("sysmenu.unavailable") : audio.muted ? t("volume.muted") : `${audio.volume}%`;
+  const dndOn = settings?.doNotDisturb ?? false;
 
   const powerItems: { kind: PowerKind; icon: LucideIcon }[] = [
     { kind: "lock", icon: Lock },
@@ -547,6 +612,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
 
   if (view === "wifi") return <WifiView radioOn={wifi} onBack={() => setView("main")} openPage={settingsPage} />;
   if (view === "bluetooth") return <BluetoothView radioOn={bluetooth} onBack={() => setView("main")} openPage={settingsPage} />;
+  if (view === "volume") return <VolumeView onBack={() => setView("main")} openPage={settingsPage} />;
 
   if (view === "winx") {
     return (
@@ -615,8 +681,15 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
   return (
     <div role="dialog" aria-label={t("sysmenu.title")} data-testid="system-menu" className="relative">
       {/* Search, as on Start: typing switches the grid to matching apps; Enter opens the first. */}
-      <label className="flex h-10 items-center gap-2.5 rounded-full px-4" style={{ background: "rgb(0 0 0 / 0.22)", boxShadow: "inset 0 1px 2px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
-        <Search size={16} strokeWidth={2.2} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
+      <label
+        className="flex h-9 items-center gap-2.5 px-3"
+        style={{
+          borderRadius: INNER,
+          background: "rgb(255 255 255 / 0.055)",
+          boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.08)",
+        }}
+      >
+        <Search size={15} strokeWidth={2} className="shrink-0 lb-muted" />
         <input
           ref={searchRef}
           data-testid="sysmenu-search"
@@ -636,17 +709,31 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
             }
           }}
         />
+        {query && (
+          <button
+            type="button"
+            className="lb-icon-btn lb-focus h-5 w-5 shrink-0"
+            style={{ borderRadius: 6 }}
+            aria-label={t("sysmenu.cancel")}
+            onClick={() => {
+              setQuery("");
+              searchRef.current?.focus();
+            }}
+          >
+            <X size={12} strokeWidth={2.2} />
+          </button>
+        )}
       </label>
 
-      <div className="flex items-baseline px-2 pb-1 pt-4">
-        <span className="flex-1 text-[13px] font-semibold">{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</span>
+      <div className="flex items-baseline px-1.5 pb-1 pt-3.5">
+        <span className="flex-1 text-[11px] font-semibold uppercase tracking-wider lb-muted">{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</span>
       </div>
-      <div className="grid min-h-[150px] grid-cols-6 content-start gap-1" role="list">
+      <div className="grid min-h-[78px] grid-cols-6 content-start gap-1" role="list">
         {hits
           ? hits.slice(0, PINNED_MAX).map((hit, i) => <AppCell key={hit.path} testId="sysmenu-hit" name={hit.name} iconKey={hit.path} active={i === 0} {...cellProps(hit.path, hit.name)} />)
           : pinned.map((app) => <AppCell key={app.path} testId="sysmenu-pin" name={app.name} iconKey={app.iconKey} {...cellProps(app.path, app.name)} />)}
         {(hits ? hits.length === 0 : pinned.length === 0) && (
-          <div className="col-span-6 px-2 py-6 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : t("sysmenu.noPins")}</div>
+          <div className="col-span-6 px-2 py-5 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : t("sysmenu.noPins")}</div>
         )}
       </div>
       {cellMenu && (
@@ -662,49 +749,91 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         />
       )}
 
-      {/* Options, each with the liquid glass switch (two columns, so the menu still fits above the dock). */}
-      <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label={t("sysmenu.appearance")}>
+      {/* Compact quick controls strip: essential system controls only. */}
+      <div className="mt-3 grid grid-cols-4 gap-1.5 border-0 border-t border-solid pt-3" style={{ borderColor: "rgb(255 255 255 / 0.07)" }} role="group" aria-label={t("sysmenu.connectivity")}>
         {ethernet ? (
-          <OptionRow testId="sysmenu-ethernet" icon={EthernetPort} label={t("sysmenu.ethernet")} title={`${t("sysmenu.ethernet")} · ${t("sysmenu.connected")}`} onClick={() => settingsPage("ms-settings:network-ethernet")} onMore={wifi === null ? undefined : () => setView("wifi")} moreLabel={t("net.networks")} />
+          <QuickTile
+            testId="sysmenu-ethernet"
+            icon={EthernetPort}
+            label={t("sysmenu.ethernet")}
+            status={t("sysmenu.connected")}
+            title={`${t("sysmenu.ethernet")} · ${t("sysmenu.connected")}`}
+            active
+            onClick={() => settingsPage("ms-settings:network-ethernet")}
+            onMore={wifi === null ? undefined : () => setView("wifi")}
+            moreLabel={t("net.networks")}
+          />
         ) : (
-          <OptionRow testId="sysmenu-wifi" icon={wifi === false ? WifiOff : Wifi} label={t("sysmenu.wifi")} title={`${t("sysmenu.wifi")} · ${wifiStatus}`} checked={wifi} busy={busy === "wifi"} onClick={() => void toggle("wifi")} onMore={() => setView("wifi")} moreLabel={t("net.networks")} />
+          <QuickTile
+            testId="sysmenu-wifi"
+            icon={wifi === false ? WifiOff : Wifi}
+            label={t("sysmenu.wifi")}
+            status={wifiShort}
+            title={`${t("sysmenu.wifi")} · ${wifiStatus}`}
+            active={wifi === true}
+            busy={busy === "wifi"}
+            disabled={wifi === null}
+            onClick={() => void toggle("wifi")}
+            onMore={() => setView("wifi")}
+            moreLabel={t("net.networks")}
+          />
         )}
-        <OptionRow
+        <QuickTile
           testId="sysmenu-bluetooth"
           icon={Bluetooth}
           label={t("sysmenu.bluetooth")}
-          title={`${t("sysmenu.bluetooth")} · ${bluetooth === null ? t("sysmenu.unavailable") : bluetooth ? t("sysmenu.on") : t("sysmenu.off")}`}
-          checked={bluetooth}
+          status={btShort}
+          title={`${t("sysmenu.bluetooth")} · ${btShort}`}
+          active={bluetooth === true}
           busy={busy === "bluetooth"}
+          disabled={bluetooth === null}
           onClick={() => void toggle("bluetooth")}
           onMore={() => setView("bluetooth")}
           moreLabel={t("bt.devices")}
         />
-        <OptionRow testId="sysmenu-clear" icon={PanelsTopLeft} label={t("sysmenu.clear")} title={t("sysmenu.clearHint")} checked={settings?.clearMode ?? false} onClick={() => void patchSettings((x) => ({ ...x, clearMode: !x.clearMode }))} />
-        <OptionRow testId="sysmenu-ambiance" icon={Music2} label={t("sysmenu.ambiance")} title={t("sysmenu.ambianceHint")} checked={settings?.musicAmbiance ?? false} onClick={() => void patchSettings((x) => ({ ...x, musicAmbiance: !x.musicAmbiance }))} />
-        <OptionRow testId="sysmenu-dnd" icon={Moon} label={t("sysmenu.dnd")} title={t("sysmenu.dndHint")} checked={settings?.doNotDisturb ?? false} onClick={() => void patchSettings((x) => ({ ...x, doNotDisturb: !x.doNotDisturb }))} />
-        <OptionRow testId="sysmenu-bulge" icon={Droplets} label={t("sysmenu.bulge")} title={t("sysmenu.bulgeHint")} checked={settings?.glassBulge ?? true} onClick={() => void patchSettings((x) => ({ ...x, glassBulge: !(x.glassBulge ?? true) }))} />
-        <OptionRow testId="sysmenu-capture" icon={ScreenShare} label={t("sysmenu.captureVisible")} title={t("sysmenu.captureVisibleHint")} checked={settings?.captureVisible ?? false} onClick={() => void patchSettings((x) => ({ ...x, captureVisible: !x.captureVisible }))} />
-        <OptionRow testId="sysmenu-windows-settings" icon={Settings} label={t("sysmenu.windowsSettings")} title={t("sysmenu.windowsSettings")} onClick={() => settingsPage("ms-settings:")} />
+        <QuickTile
+          testId="sysmenu-volume"
+          icon={VolIcon}
+          label={t("volume.title")}
+          status={volShort}
+          title={audio.available ? `${t("volume.mixer")} · ${audio.deviceName} (${volShort})` : t("volume.unavailable")}
+          active={audio.available && !audio.muted && audio.volume > 0}
+          danger={audio.available && audio.muted}
+          onClick={() => setView("volume")}
+          onMore={() => settingsPage("ms-settings:apps-volume")}
+          moreLabel={t("volume.mixer")}
+        />
+        <QuickTile
+          testId="sysmenu-dnd"
+          icon={Moon}
+          label={t("sysmenu.dnd")}
+          status={dndOn ? t("sysmenu.on") : t("sysmenu.off")}
+          title={t("sysmenu.dndHint")}
+          active={dndOn}
+          onClick={() => void patchSettings((x) => ({ ...x, doNotDisturb: !x.doNotDisturb }))}
+        />
       </div>
 
-      {/* Footer band, as on Start: the user on the left, settings and power on the right. */}
-      <div className="-mx-[14px] -mb-[14px] mt-3 flex items-center gap-1 px-4 py-2.5" style={{ background: "rgb(0 0 0 / 0.2)", borderTop: "1px solid rgb(255 255 255 / 0.08)", borderRadius: `0 0 ${RADIUS}px ${RADIUS}px` }}>
+      {/* Footer band: user on the left, volume mixer / settings / native options / power on the right. */}
+      <div className="-mx-[14px] -mb-[14px] mt-3 flex items-center gap-0.5 px-3.5 py-2" style={{ background: "rgb(0 0 0 / 0.16)", borderTop: "1px solid rgb(255 255 255 / 0.07)", borderRadius: `0 0 ${RADIUS}px ${RADIUS}px` }}>
         <button
           data-testid="sysmenu-account"
-          className="lb-row lb-focus flex min-w-0 items-center gap-2.5 border-none bg-transparent py-1 ps-1 pe-3"
+          className="lb-row lb-focus flex min-w-0 items-center gap-2 border-none bg-transparent py-1 ps-1 pe-2.5"
           style={{ borderRadius: 999, color: "var(--lb-text)" }}
           title={t("sysmenu.account")}
           onClick={() => settingsPage("ms-settings:yourinfo")}
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: "rgb(255 255 255 / 0.85)", color: "#3a3a40" }}>
-            <User size={17} strokeWidth={2.2} />
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full" style={{ background: "rgb(255 255 255 / 0.12)", color: "var(--lb-text)" }}>
+            <User size={15} strokeWidth={2} />
           </span>
-          <span className="truncate text-[12.5px] font-medium">{userName}</span>
+          <span className="truncate text-[12px] font-medium">{userName}</span>
         </button>
         <span className="flex-1" />
+        <FooterButton testId="sysmenu-volume-mixer" icon={SlidersVertical} label={t("volume.mixer")} onClick={() => settingsPage("ms-settings:apps-volume")} />
+        <FooterButton testId="sysmenu-windows-settings" icon={Settings} label={t("sysmenu.windowsSettings")} onClick={() => settingsPage("ms-settings:")} />
         <FooterButton testId="sysmenu-lucent-settings" icon={SlidersHorizontal} label={t("sysmenu.lucentSettings")} onClick={() => { onClose(); openSettings("general"); }} />
         <FooterButton testId="sysmenu-winx" icon={LayoutGrid} label={t("sysmenu.winx")} onClick={() => setView("winx")} />
+        <span className="mx-1 h-4 w-px shrink-0" style={{ background: "rgb(255 255 255 / 0.10)" }} />
         <FooterButton testId="sysmenu-power" icon={Power} label={t("sysmenu.power")} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
       </div>
 

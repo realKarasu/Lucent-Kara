@@ -241,6 +241,16 @@ export interface DockLayout {
   monitorName: string | null;
 }
 
+export interface MonitorInfo {
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  scaleFactor: number;
+  primary: boolean;
+}
+
 // ---------------------------------------------------------------- widgets
 
 export type Span = "1x1" | "2x1" | "3x1" | "auto";

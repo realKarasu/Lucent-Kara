@@ -319,6 +319,7 @@ pub fn run() {
             commands::export_recipe,
             commands::search_hotkey_status,
             commands::launch_new_window,
+            commands::list_monitors,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -411,7 +412,7 @@ pub fn run() {
             window_manager::start_hit_testing();
             window_manager::start_fullscreen_watch(handle.clone());
             graphics::start(handle.clone());
-            graphics::configure(&handle, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);
+            graphics::configure(&handle, settings.uses_glass_capture(), settings.capture_visible, settings.dock_all_monitors && settings.glass_all_monitors);
             win32::memory::start();
             win32::media_smtc::start(handle.clone());
             win32::audio::start(handle.clone());

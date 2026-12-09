@@ -3,6 +3,7 @@
 // screen edges, fullscreen slide-away, liquid-glass backdrop, and the right-click menu.
 
 import {
+  Activity,
   Languages,
   Layers,
   LayoutGrid,
@@ -16,6 +17,8 @@ import {
   Power,
   Ruler,
   Settings as SettingsIcon,
+  SlidersHorizontal,
+  SlidersVertical,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -540,7 +543,10 @@ export function DockContainer() {
       });
     }
     items.push(
-      { id: "add", label: t("menu.addWidgets"), icon: LayoutGrid, separatorBefore: items.length > 0, onSelect: () => void ipc.openWindow("picker") },
+      { id: "taskmgr", label: t("winx.taskmgr"), icon: Activity, separatorBefore: items.length > 0, onSelect: () => void ipc.openWinxItem("taskmgr").catch(() => undefined) },
+      { id: "volume-mixer", label: t("volume.mixer"), icon: SlidersVertical, onSelect: () => void ipc.openTarget("ms-settings:apps-volume").catch(() => undefined) },
+      { id: "win-settings", label: t("sysmenu.windowsSettings"), icon: SlidersHorizontal, onSelect: () => void ipc.openTarget("ms-settings:").catch(() => undefined) },
+      { id: "add", label: t("menu.addWidgets"), icon: LayoutGrid, separatorBefore: true, onSelect: () => void ipc.openWindow("picker") },
       {
         id: "style",
         label: t("menu.style"),

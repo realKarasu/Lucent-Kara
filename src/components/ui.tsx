@@ -35,6 +35,7 @@ export function WidgetCard(props: {
   span: Span;
   children: ReactNode;
   onClick?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   onWheel?: (e: React.WheelEvent) => void;
   className?: string;
   title?: string;
@@ -45,13 +46,14 @@ export function WidgetCard(props: {
   /** 1x1 only: the capsule hugs its content (`icon` = 4px 7px, `value` = icon + value, 4px 8px) instead of a full unit. */
   fit?: "icon" | "value";
 }) {
-  const { span, children, onClick, onWheel, className = "", title, cardRef, padded = true, alert } = props;
+  const { span, children, onClick, onContextMenu, onWheel, className = "", title, cardRef, padded = true, alert } = props;
   const fit = span === "1x1" ? props.fit : undefined;
   return (
     <div
       ref={cardRef}
       title={title}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onWheel={onWheel}
       data-alert={alert ?? undefined}
       data-fit={fit}
@@ -233,6 +235,44 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Bounding rect of `el` in viewport CSS px at the dock's resting position, ignoring `.lb-pill`'s
+ * auto-hide / slide-in CSS `transform` (e.g. `translateY(110%) scale(0.94)`). When a flyout such
+ * as the Start menu or Search opens from the Windows key while the dock is slid away, placing
+ * against `getBoundingClientRect()` pins the card at the hidden offset and makes the dock slide
+ * in behind it.
+ */
+export function restingRect(el: HTMLElement): DOMRect {
+  const pill = el.closest<HTMLElement>(".lb-pill");
+  if (!pill) return el.getBoundingClientRect();
+  const tx = getComputedStyle(pill).transform;
+  if (!tx || tx === "none" || new DOMMatrixReadOnly(tx).isIdentity) {
+    return el.getBoundingClientRect();
+  }
+  let left = 0;
+  let top = 0;
+  let node: HTMLElement | null = el;
+  while (node) {
+    left += node.offsetLeft;
+    top += node.offsetTop;
+    const parent = node.offsetParent as HTMLElement | null;
+    let anc: HTMLElement | null = node.parentElement;
+    while (anc && anc !== parent) {
+      left -= anc.scrollLeft;
+      top -= anc.scrollTop;
+      anc = anc.parentElement;
+    }
+    if (parent) {
+      left -= parent.scrollLeft;
+      top -= parent.scrollTop;
+      left += parent.clientLeft;
+      top += parent.clientTop;
+    }
+    node = parent;
+  }
+  return new DOMRect(left, top, el.offsetWidth, el.offsetHeight);
+}
+
+/**
  * Sober open / close: the card fades in while it rises 6 px out of its tile and settles from 97 %
  * (transform + opacity only); closing plays it back faster. Web Animations API, no React render per frame.
  */
@@ -243,7 +283,7 @@ function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObjec
 
   useLayoutEffect(() => {
     const cardEl = card.current;
-    const a = anchor.current?.getBoundingClientRect();
+    const a = anchor.current ? restingRect(anchor.current) : undefined;
     const p = cardEl?.getBoundingClientRect();
     if (!cardEl || !a || !p || p.width === 0) {
       onDone.current();
@@ -315,7 +355,7 @@ export function Popover(props: {
     if (!open || !el) return;
     let placed = "";
     const place = () => {
-      const r = el.getBoundingClientRect();
+      const r = restingRect(el);
       const left = clamp(r.left + r.width / 2 - width / 2, 8, window.innerWidth - width - 8);
       const side = position === "left" || position === "right" ? position : null;
       const next: CSSProperties = side
@@ -333,15 +373,21 @@ export function Popover(props: {
     place();
     // The tile moves when the dock changes width while the card is open (an app opens, another
     // screen / DPI relayout): follow it. Event-driven, no per-frame measuring.
+    const pill = el.closest<HTMLElement>(".lb-pill");
     const resized = new ResizeObserver(place);
-    resized.observe(el.closest(".lb-pill") ?? document.documentElement, { box: "border-box" });
+    resized.observe(pill ?? document.documentElement, { box: "border-box" });
     // Beside a side dock the card is centred on its tile: re-centre when its content grows.
     if (ref.current) resized.observe(ref.current, { box: "border-box" });
+    const onPillTransitionEnd = (e: TransitionEvent) => {
+      if (e.target === pill && e.propertyName === "transform") place();
+    };
+    pill?.addEventListener("transitionend", onPillTransitionEnd);
     window.addEventListener("resize", place);
     // A full dock scrolls its strip under the wheel: scroll events do not bubble, so capture them.
     window.addEventListener("scroll", place, true);
     return () => {
       resized.disconnect();
+      pill?.removeEventListener("transitionend", onPillTransitionEnd);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
