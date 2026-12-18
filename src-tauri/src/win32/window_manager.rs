@@ -90,6 +90,49 @@ pub struct DockLayout {
     pub monitor_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale_factor: f64,
+    pub primary: bool,
+}
+
+/// Connected monitors in a deterministic order: primary first, then left-to-right, top-to-bottom.
+pub fn list_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
+    let primary_name = app.primary_monitor().ok().flatten().and_then(|m| m.name().cloned());
+    let mut out: Vec<MonitorInfo> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| {
+            let name = m.name()?.clone();
+            let primary = primary_name.as_deref() == Some(name.as_str());
+            Some(MonitorInfo {
+                name,
+                width: m.size().width,
+                height: m.size().height,
+                x: m.position().x,
+                y: m.position().y,
+                scale_factor: m.scale_factor(),
+                primary,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.primary
+            .cmp(&a.primary)
+            .then_with(|| a.x.cmp(&b.x))
+            .then_with(|| a.y.cmp(&b.y))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 /// Physical-pixel rectangle (monitor bounds or a window placement).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorRect {
@@ -706,12 +749,14 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
     let label = window.label().to_string();
     let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
     // A flyout / menu just opened: give it the whole window now, not on the next hit-test tick (up to 100 ms of
-    // a clipped card).
+    // a clipped card), and wake the auto-hide watcher immediately so a hidden dock reveals without polling lag.
     let mut unshape = 0;
+    let mut newly_held = false;
     {
         let mut map = HIT_REGIONS.lock();
         match map.get_mut(&label) {
             Some(entry) => {
+                let was_held = entry.hold || entry.capture_all;
                 entry.rects = rects;
                 entry.capture_all = capture_all;
                 entry.css_width = css_width;
@@ -720,6 +765,9 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
                     entry.hwnd = hwnd;
                 }
                 if hold || capture_all {
+                    if !was_held {
+                        newly_held = true;
+                    }
                     entry.held_at = Some(Instant::now());
                     if entry.shape.is_some_and(|s| s.is_some()) {
                         entry.shape = Some(None);
@@ -728,6 +776,7 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
                 }
             }
             None => {
+                newly_held = hold || capture_all;
                 let held_at = (hold || capture_all).then(Instant::now);
                 map.insert(label, HitEntry { hwnd, rects, capture_all, css_width, hold, interactive: None, held_at, shape: None });
             }
@@ -735,6 +784,9 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
     }
     if unshape != 0 {
         set_window_shape(HWND(unshape as *mut core::ffi::c_void), None);
+    }
+    if newly_held || ((hold || capture_all) && MAIN_AUTO_HIDDEN.load(Ordering::SeqCst)) {
+        wake_watcher();
     }
 }
 
@@ -1225,24 +1277,36 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     should_hide_for(fg.as_ref(), dock_monitor, d3d_fullscreen())
 }
 
-/// Foreground-change wake-up for the watcher (fed by the sentinel's EVENT_SYSTEM_FOREGROUND hook).
-static FG_WAKE: Lazy<(Mutex<bool>, Condvar)> = Lazy::new(|| (Mutex::new(false), Condvar::new()));
+/// Wake-up for the watcher: `(foreground_changed, any_wake)`.
+/// Fed by the sentinel's EVENT_SYSTEM_FOREGROUND hook and by `wake_watcher` (e.g., flyout opened while auto-hidden).
+static FG_WAKE: Lazy<(Mutex<(bool, bool)>, Condvar)> = Lazy::new(|| (Mutex::new((false, false)), Condvar::new()));
 
 /// Called from the WinEvent hook: re-evaluate fullscreen immediately instead of on the next tick.
 pub fn notify_foreground_changed() {
     let (lock, cvar) = &*FG_WAKE;
-    *lock.lock() = true;
+    let mut state = lock.lock();
+    state.0 = true;
+    state.1 = true;
     cvar.notify_one();
 }
 
-/// Wait up to `timeout` for a foreground change. Returns true when one arrived.
+/// Wake the auto-hide / fullscreen watcher immediately without signaling a foreground change.
+pub fn wake_watcher() {
+    let (lock, cvar) = &*FG_WAKE;
+    lock.lock().1 = true;
+    cvar.notify_one();
+}
+
+/// Wait up to `timeout` for a foreground change or watcher wake. Returns true only when a foreground change arrived.
 fn wait_foreground_change(timeout: Duration) -> bool {
     let (lock, cvar) = &*FG_WAKE;
-    let mut pending = lock.lock();
-    if !*pending {
-        let _ = cvar.wait_for(&mut pending, timeout);
+    let mut state = lock.lock();
+    if !state.1 {
+        let _ = cvar.wait_for(&mut state, timeout);
     }
-    std::mem::replace(&mut *pending, false)
+    let fg = std::mem::replace(&mut state.0, false);
+    state.1 = false;
+    fg
 }
 
 /// Fallback poll when no foreground event arrives (exclusive-fullscreen transitions do not

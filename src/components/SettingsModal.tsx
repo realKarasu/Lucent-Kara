@@ -36,7 +36,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
-import { availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { BrandGlyph } from "./ui";
 import { AppIcon } from "./AppIcon";
@@ -57,7 +56,7 @@ import { useAmbientColors } from "../lib/useAmbient";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
-import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, TaskbarMode } from "../types/lucent";
+import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, MonitorInfo, ProviderId, Settings, TaskbarMode } from "../types/lucent";
 
 type Tab = "general" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
 
@@ -97,7 +96,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "settings.windowOverlap", hint: "settings.windowOverlapHint" },
   { tab: "general", label: "settings.barStyle", hint: "settings.barStyleHint" },
   { tab: "general", label: "settings.dockOffset", hint: "settings.dockOffsetHint" },
-  { tab: "general", label: "settings.allMonitors", hint: "settings.allMonitorsHint" },
+  { tab: "general", label: "settings.screen", hint: "settings.allMonitorsHint" },
   { tab: "general", label: "settings.hideFullscreen", hint: "settings.hideFullscreenHint" },
   { tab: "general", label: "settings.macosWindowAnimation", hint: "settings.macosWindowAnimationHint" },
   { tab: "general", label: "settings.animSpeed", hint: "settings.animSpeedHint" },
@@ -207,7 +206,7 @@ function Row(props: { label: string; hint?: string; children: ReactNode }) {
   );
 }
 
-function Segmented<T extends string>(props: { value: T; options: Array<{ value: T; label: string }>; onChange: (v: T) => void }) {
+function Segmented<T extends string>(props: { value: T; options: Array<{ value: T; label: string; title?: string }>; onChange: (v: T) => void }) {
   return (
     <div className="lgs-seg flex rounded-full p-[3px]" role="radiogroup">
       {props.options.map((o) => {
@@ -217,6 +216,7 @@ function Segmented<T extends string>(props: { value: T; options: Array<{ value: 
             key={o.value}
             role="radio"
             aria-checked={active}
+            title={o.title}
             className="lb-focus whitespace-nowrap rounded-full border-none px-3 py-1 text-[12px]"
             style={{ fontWeight: active ? 600 : 450, color: active ? "var(--lb-text)" : "var(--lb-muted)" }}
             onClick={() => props.onChange(o.value)}
@@ -381,44 +381,81 @@ function DockOffset({ value }: { value: number }) {
   );
 }
 
-/** « Écran » (#9): which screen the single dock lives on. « Follow the cursor » keeps the old behaviour (it moves to
- * the edge the cursor touches); a picked screen pins it there. An unplugged screen falls back to the primary one. */
+/** « Écran »: pick Screen 1, Screen 2, …, All screens, or Follow the cursor in one place. */
 function ScreenPicker({ s }: { s: Settings }) {
-  const { t, lang } = useI18n();
-  const [screens, setScreens] = useState<{ name: string; label: string }[]>([]);
+  const { t } = useI18n();
+  const [screens, setScreens] = useState<MonitorInfo[]>([]);
   useEffect(() => {
-    void Promise.all([availableMonitors(), primaryMonitor()]).then(([all, primary]) => {
-      const named = all.filter((m) => m.name);
-      // Primary first, then left to right, numbered in that order.
-      named.sort((a, b) => Number(b.name === primary?.name) - Number(a.name === primary?.name) || a.position.x - b.position.x);
-      setScreens(
-        named.map((m, i) => ({
-          name: m.name as string,
-          label: `${t(m.name === primary?.name ? "settings.screenPrimary" : "settings.screenN", { n: i + 1 })} · ${m.size.width}×${m.size.height}`,
-        })),
-      );
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels follow the language only
-  }, [lang]);
-  if (screens.length < 2) return null;
-  const value = s.monitorPinned ? (s.monitor ?? screens[0].name) : "";
+    const load = () => void ipc.listMonitors().then(setScreens).catch(() => undefined);
+    load();
+    return subscribe("dock:layout", load);
+  }, []);
+
+  const all = s.dockAllMonitors ?? true;
+  const value = all
+    ? "__all__"
+    : !s.monitorPinned
+      ? "__follow__"
+      : s.monitor && screens.some((m) => m.name === s.monitor)
+        ? s.monitor
+        : (screens[0]?.name ?? "__all__");
+
+  const onSelect = (next: string) => {
+    if (next === "__all__") {
+      update((x) => ({ ...x, dockAllMonitors: true, monitor: null, monitorPinned: false }));
+    } else if (next === "__follow__") {
+      update((x) => ({ ...x, dockAllMonitors: false, monitorPinned: false }));
+    } else {
+      update((x) => ({ ...x, dockAllMonitors: false, monitor: next, monitorPinned: true }));
+    }
+  };
+
+  const formatFull = (m: MonitorInfo, idx: number) =>
+    `${t(m.primary ? "settings.screenPrimary" : "settings.screenN", { n: idx + 1 })} · ${m.width}×${m.height}`;
+
+  const selectedIndex = screens.findIndex((m) => m.name === value);
+  const hint =
+    value === "__all__"
+      ? t("settings.allMonitorsHint")
+      : value === "__follow__"
+        ? t("settings.screenHint")
+        : selectedIndex >= 0
+          ? formatFull(screens[selectedIndex], selectedIndex)
+          : t("settings.screenHint");
+
+  if (screens.length > 2) {
+    return (
+      <Row label={t("settings.screen")} hint={hint}>
+        <select
+          className="lb-focus max-w-[230px] rounded-full border-none px-3 py-1.5 text-[12px]"
+          style={{ colorScheme: "light" }}
+          aria-label={t("settings.screen")}
+          value={value}
+          onChange={(e) => onSelect(e.target.value)}
+        >
+          {screens.map((m, i) => (
+            <option key={m.name} value={m.name}>{formatFull(m, i)}</option>
+          ))}
+          <option value="__all__">{t("settings.appsScope.all")}</option>
+          <option value="__follow__">{t("settings.screenFollow")}</option>
+        </select>
+      </Row>
+    );
+  }
+
+  const options: Array<{ value: string; label: string; title?: string }> = [
+    ...screens.map((m, i) => ({
+      value: m.name,
+      label: t("settings.screenN", { n: i + 1 }),
+      title: formatFull(m, i),
+    })),
+    { value: "__all__", label: t("settings.appsScope.all") },
+    ...(screens.length >= 2 ? [{ value: "__follow__", label: t("settings.screenFollow") }] : []),
+  ];
+
   return (
-    <Row label={t("settings.screen")} hint={t("settings.screenHint")}>
-      <select
-        className="lb-focus max-w-[210px] rounded-full border-none px-3 py-1.5 text-[12px]"
-        style={{ colorScheme: "light" }}
-        aria-label={t("settings.screen")}
-        value={value}
-        onChange={(e) => {
-          const name = e.target.value;
-          update((x) => (name ? { ...x, monitor: name, monitorPinned: true } : { ...x, monitorPinned: false }));
-        }}
-      >
-        <option value="">{t("settings.screenFollow")}</option>
-        {screens.map((m) => (
-          <option key={m.name} value={m.name}>{m.label}</option>
-        ))}
-      </select>
+    <Row label={t("settings.screen")} hint={hint}>
+      <Segmented value={value} options={options} onChange={onSelect} />
     </Row>
   );
 }
@@ -495,10 +532,7 @@ function GeneralTab({ s }: { s: Settings }) {
           />
         </Row>
         {!(s.fullWidth && (s.position === "bottom" || s.position === "top")) && <DockOffset value={s.dockOffset ?? 10} />}
-        <Row label={t("settings.allMonitors")} hint={t("settings.allMonitorsHint")}>
-          <Toggle label={t("settings.allMonitors")} checked={s.dockAllMonitors ?? true} onChange={(v) => update((x) => ({ ...x, dockAllMonitors: v }))} />
-        </Row>
-        {!(s.dockAllMonitors ?? true) && <ScreenPicker s={s} />}
+        <ScreenPicker s={s} />
         {(s.dockAllMonitors ?? true) && (
           <Row label={t("settings.glassAllMonitors")} hint={t("settings.glassAllMonitorsHint")}>
             <Toggle label={t("settings.glassAllMonitors")} checked={s.glassAllMonitors ?? false} onChange={(v) => update((x) => ({ ...x, glassAllMonitors: v }))} />

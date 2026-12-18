@@ -531,16 +531,22 @@ mod order_tests {
 
 /// Install folder (lower-case) of an app that lives in one folder per version, like Discord and Slack:
 /// `<root>\Update.exe` (what their shortcuts start) or `<root>\app-1.0.9\Discord.exe` (what runs, moves every update).
+/// Discord 2026 also runs from `<root>\phoenix-2.0.101652\Discord.exe`, started by the `<root>\Discord.exe` launcher.
 fn versioned_root(exe: &str) -> Option<String> {
     let path = Path::new(exe);
     let dir = path.parent()?;
-    let root = if path.file_name()?.eq_ignore_ascii_case("Update.exe") {
+    let root = if path.file_name()?.eq_ignore_ascii_case("Update.exe") || dir.join("Update.exe").is_file() {
         dir
     } else {
         let folder = dir.file_name()?.to_str()?.to_ascii_lowercase();
-        folder.strip_prefix("app-")?.starts_with(|c: char| c.is_ascii_digit()).then(|| dir.parent()).flatten()?
+        is_version_folder(&folder).then(|| dir.parent()).flatten()?
     };
     Some(root.to_string_lossy().to_ascii_lowercase())
+}
+
+/// `app-1.0.9` or `phoenix-2.0.101652` (lower-case).
+fn is_version_folder(folder: &str) -> bool {
+    ["app-", "phoenix-"].iter().any(|p| folder.strip_prefix(p).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 /// The same app installed in versioned folders, whatever the version (or its `Update.exe` starter).
@@ -567,7 +573,7 @@ fn current_exe(path: &str) -> String {
         std::fs::read_dir(p.parent()?.parent()?)
             .ok()?
             .flatten()
-            .filter(|d| d.file_name().to_string_lossy().to_ascii_lowercase().starts_with("app-"))
+            .filter(|d| is_version_folder(&d.file_name().to_string_lossy().to_ascii_lowercase()))
             .map(|d| d.path().join(file))
             .filter(|exe| exe.is_file())
             .max_by_key(|exe| std::fs::metadata(exe).and_then(|m| m.modified()).ok())
@@ -1553,6 +1559,13 @@ mod aumid_tests {
         assert_eq!(current_exe(&exe("1.0.8").to_string_lossy()), now);
         assert_eq!(current_exe(&now), now);
         assert_eq!(current_exe(r"C:\nowhere\gone.exe"), r"C:\nowhere\gone.exe");
+        // Discord 2026: the window runs from phoenix-<version>, the pin holds the root launcher next to Update.exe.
+        let phoenix = root.join("phoenix-2.0.101652").join("Thing.exe").to_string_lossy().into_owned();
+        assert!(same_app(&phoenix, &now));
+        let launcher = root.join("Thing.exe").to_string_lossy().into_owned();
+        assert!(!same_app(&launcher, &phoenix));
+        std::fs::write(root.join("Update.exe"), b"").unwrap();
+        assert!(same_app(&launcher, &phoenix));
         std::fs::remove_dir_all(root).unwrap();
     }
     use windows::Win32::Foundation::HWND;

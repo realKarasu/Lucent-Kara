@@ -3,6 +3,7 @@
 // screen edges, fullscreen slide-away, liquid-glass backdrop, and the right-click menu.
 
 import {
+  Activity,
   Languages,
   Layers,
   LayoutGrid,
@@ -16,6 +17,8 @@ import {
   Power,
   Ruler,
   Settings as SettingsIcon,
+  SlidersHorizontal,
+  SlidersVertical,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -546,13 +549,14 @@ export function DockContainer() {
   // ------------------------------------------------------------ context menu
 
   const menuItems = (instanceId: string | null): MenuItem[] => {
-    const items: MenuItem[] = [];
+    // The widget's own items sit under "Add widgets", not first: a stray click on the top line removed the apps strip.
+    const widgetItems: MenuItem[] = [];
     const inst = instanceId ? layout?.find((l) => l.instanceId === instanceId) : undefined;
     const def = inst ? getWidget(inst.widgetId) : undefined;
     if (inst && def && layout) {
       const name = widgetName(def, i18n);
       if (def.sizes.length > 1) {
-        items.push({
+        widgetItems.push({
           id: "size",
           label: t("menu.widgetSize", { name }),
           icon: Maximize2,
@@ -564,7 +568,7 @@ export function DockContainer() {
           })),
         });
       }
-      items.push({
+      widgetItems.push({
         id: "remove",
         label: t("menu.removeWidget", { name }),
         icon: Trash2,
@@ -572,8 +576,13 @@ export function DockContainer() {
         onSelect: () => persist(layout.filter((l) => l.instanceId !== inst.instanceId)),
       });
     }
+    const items: MenuItem[] = [];
     items.push(
-      { id: "add", label: t("menu.addWidgets"), icon: LayoutGrid, separatorBefore: items.length > 0, onSelect: () => void ipc.openWindow("picker") },
+      { id: "taskmgr", label: t("winx.taskmgr"), icon: Activity, onSelect: () => void ipc.openWinxItem("taskmgr").catch(() => undefined) },
+      { id: "volume-mixer", label: t("volume.mixer"), icon: SlidersVertical, onSelect: () => void ipc.openTarget("ms-settings:apps-volume").catch(() => undefined) },
+      { id: "win-settings", label: t("sysmenu.windowsSettings"), icon: SlidersHorizontal, onSelect: () => void ipc.openTarget("ms-settings:").catch(() => undefined) },
+      { id: "add", label: t("menu.addWidgets"), icon: LayoutGrid, separatorBefore: true, onSelect: () => void ipc.openWindow("picker") },
+      ...widgetItems,
       {
         id: "style",
         label: t("menu.style"),

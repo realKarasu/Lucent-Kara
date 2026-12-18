@@ -898,7 +898,13 @@ fn quit_target(t: &Target) -> Result<Outcome, String> {
     let visible = windows_of(&alive).iter().filter(|w| w.visible && w.main_like).count();
     match quit_step(alive.len(), visible) {
         QuitStep::Done => Ok(Outcome::Closed),
-        QuitStep::LeaveToUser => Ok(Outcome::StillOpen),
+        QuitStep::LeaveToUser => {
+            // The question may sit behind other windows: show it, or the Quit looks like it did nothing.
+            if let Some(w) = main_window(&windows_of(&alive), true) {
+                bring_to_front(&w);
+            }
+            Ok(Outcome::StillOpen)
+        }
         QuitStep::Terminate => {
             let mut denied = 0;
             for pid in &alive {

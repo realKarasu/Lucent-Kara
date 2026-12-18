@@ -8,10 +8,12 @@
 // External changes (media keys, Liner, the Windows flyout) arrive as `audio:state` pushes from the
 // endpoint-volume callback, so the card never polls.
 
-import { Check, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Check, ExternalLink, Settings, SlidersVertical, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppIcon } from "../components/AppIcon";
+import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover, StableValue, WidgetCard } from "../components/ui";
+import { useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, on } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
@@ -56,7 +58,7 @@ function ensureStarted(): void {
   });
 }
 
-function useAudio(): AudioState {
+export function useAudio(): AudioState {
   ensureStarted();
   return useSyncExternalStore(
     (l) => {
@@ -78,7 +80,7 @@ export function volumeLevel(volume: number, muted: boolean): VolumeLevel {
   return "high";
 }
 
-function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
+export function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
   const Icon = level === "muted" ? VolumeX : level === "low" ? Volume : level === "medium" ? Volume1 : Volume2;
   return <Icon size={size} className="shrink-0" style={{ color: level === "muted" ? "var(--lb-red)" : "var(--lb-text)" }} />;
 }
@@ -238,37 +240,30 @@ function AppVolumeRow({ app, onChanged, onError }: { app: AppAudio; onChanged: (
   );
 }
 
-// ---------------------------------------------------------------- widget
+// ---------------------------------------------------------------- reusable mixer panel
 
-export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
+/** Master volume + output devices + per-app WASAPI mixer (shared by the Volume widget popover and SystemMenu). */
+export function VolumeMixerPanel(props: { active: boolean; onOpenExternal?: (uri: string) => void; maxHeightClass?: string }) {
+  const { active, onOpenExternal, maxHeightClass = "max-h-[420px]" } = props;
   const { t } = useI18n();
-  const preview = usePreview() || !!previewProp;
-  const live = useAudio();
-  const state = preview && !live.available ? SAMPLE : live;
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [open, setOpen] = useState(false);
+  const state = useAudio();
   const [error, setError] = useState<string | null>(null);
-  // Optimistic value while a wheel / slider request is in flight.
   const [pending, setPending] = useState<number | null>(null);
-  const lastWheel = useRef(0);
   const queued = useRef(0);
-  /** Slider level waiting to be sent (wheel notches queued after it are added on top). */
   const target = useRef<number | null>(null);
   const inFlight = useRef(false);
 
   const shown = pending ?? state.volume;
   const level = volumeLevel(shown, state.muted);
 
-  // One request in flight, the latest intent sent next: a slider drag fired one call per pixel, unordered, and
-  // each answer reset the optimistic level, so the knob jumped back mid-drag.
   const flush = useCallback(() => {
     if (inFlight.current || (queued.current === 0 && target.current === null)) return;
     const delta = queued.current;
-    const level = target.current;
+    const next = target.current;
     queued.current = 0;
     target.current = null;
     inFlight.current = true;
-    (level === null ? ipc.audioStep(delta) : ipc.audioSetVolume(Math.min(100, Math.max(0, level + delta))))
+    (next === null ? ipc.audioStep(delta) : ipc.audioSetVolume(Math.min(100, Math.max(0, next + delta))))
       .then((s) => {
         setAudio(s);
         setError(null);
@@ -282,27 +277,15 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
   }, []);
 
   const stepMaster = (step: number) => {
-    if (preview || !state.available || !step) return;
+    if (!state.available || !step) return;
     queued.current += step;
     setPending((p) => Math.min(100, Math.max(0, (p ?? state.volume) + step)));
     flush();
   };
 
-  // Wheel over the dock card itself (stopPropagation keeps the dock from scrolling horizontally).
-  const onCardWheel = (e: React.WheelEvent) => {
-    e.stopPropagation();
-    const now = performance.now();
-    const step = wheelStep(e.deltaY, now - lastWheel.current);
-    lastWheel.current = now;
-    stepMaster(step);
-  };
-
-  const [apps, setApps, appsError] = useAppSessions(open && !preview);
-  const onAppError = useCallback((e: string) => setError(e), []);
-
   const setVolume = (v: number) => {
     setPending(v);
-    queued.current = 0; // the knob's position supersedes notches still waiting
+    queued.current = 0;
     target.current = v;
     flush();
   };
@@ -325,9 +308,178 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
       .catch((e) => setError(errorMessage(e)));
   };
 
+  const [apps, setApps, appsError] = useAppSessions(active);
+  const onAppError = useCallback((e: string) => setError(e), []);
+  const openPage = (uri: string) => {
+    if (onOpenExternal) onOpenExternal(uri);
+    else void ipc.openTarget(uri).catch(() => undefined);
+  };
+
+  return (
+    <div data-testid="volume-popover" className={`lb-thin-scroll -me-1.5 flex ${maxHeightClass} flex-col gap-3 overflow-y-auto pe-1.5`}>
+      <div className="flex items-center gap-2">
+        <button
+          data-testid="volume-mute"
+          className="lb-icon-btn h-8 w-8 shrink-0"
+          onClick={toggleMute}
+          disabled={!state.available}
+          aria-label={state.muted ? t("volume.unmute") : t("volume.mute")}
+          title={state.muted ? t("volume.unmute") : t("volume.mute")}
+        >
+          <VolumeGlyph level={level} size={17} />
+        </button>
+        <VolumeSlider
+          testId="volume-slider"
+          value={state.muted && pending === null ? 0 : shown}
+          onChange={setVolume}
+          onStep={stepMaster}
+          disabled={!state.available}
+          label={t("volume.title")}
+        />
+        <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{state.muted && pending === null ? "0%" : `${shown}%`}</span>
+      </div>
+      {state.devices.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <div className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
+            {t("volume.output")}
+          </div>
+          <div data-testid="volume-devices" className="flex flex-col gap-0.5">
+            {state.devices.map((d) => (
+              <button
+                key={d.id}
+                data-testid="volume-device"
+                className="lb-row flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+                data-active={d.isDefault}
+                style={{ color: "var(--lb-text)" }}
+                onClick={() => pickDevice(d.id)}
+              >
+                <Speaker size={14} className="shrink-0 lb-muted" />
+                <span className="min-w-0 flex-1 truncate">{d.name || t("volume.unknownDevice")}</span>
+                {d.isDefault && <Check size={14} className="shrink-0" style={{ color: "var(--lb-accent)" }} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div data-testid="volume-apps" className="flex flex-col gap-0.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
+            {t("volume.apps")}
+          </span>
+          <button
+            className="lb-focus flex items-center gap-1 border-none bg-transparent p-0 text-[11px] font-medium lb-muted hover:opacity-100"
+            style={{ color: "var(--lb-accent)" }}
+            onClick={() => openPage("ms-settings:apps-volume")}
+            title={t("volume.mixer")}
+          >
+            <span>{t("volume.mixer")}</span>
+            <ExternalLink size={11} />
+          </button>
+        </div>
+        {apps.length === 0 && (
+          <div className="px-1 py-1 lb-muted" style={{ fontSize: "var(--lb-small)" }}>
+            {t("volume.noApps")}
+          </div>
+        )}
+        {apps.map((app) => (
+          <AppVolumeRow key={app.pid} app={app} onChanged={setApps} onError={onAppError} />
+        ))}
+      </div>
+      {(error ?? appsError) && (
+        <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "var(--lb-red)" }} title={error ?? appsError ?? ""}>
+          {error ?? appsError}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- widget
+
+export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
+  const { t } = useI18n();
+  const preview = usePreview() || !!previewProp;
+  const position = useHub((s) => s.position);
+  const live = useAudio();
+  const state = preview && !live.available ? SAMPLE : live;
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Optimistic value while a wheel request is in flight.
+  const [pending, setPending] = useState<number | null>(null);
+  const lastWheel = useRef(0);
+  const queued = useRef(0);
+  const inFlight = useRef(false);
+
+  const shown = pending ?? state.volume;
+  const level = volumeLevel(shown, state.muted);
+
+  const flush = useCallback(() => {
+    if (inFlight.current || queued.current === 0) return;
+    const delta = queued.current;
+    queued.current = 0;
+    inFlight.current = true;
+    ipc
+      .audioStep(delta)
+      .then((s) => {
+        setAudio(s);
+        setError(null);
+      })
+      .catch((e) => setError(errorMessage(e)))
+      .finally(() => {
+        inFlight.current = false;
+        if (queued.current !== 0) flush();
+        else setPending(null);
+      });
+  }, []);
+
+  const stepMaster = (step: number) => {
+    if (preview || !state.available || !step) return;
+    queued.current += step;
+    setPending((p) => Math.min(100, Math.max(0, (p ?? state.volume) + step)));
+    flush();
+  };
+
+  // Wheel over the dock card itself (stopPropagation keeps the dock from scrolling horizontally).
+  const onCardWheel = (e: React.WheelEvent) => {
+    e.stopPropagation();
+    const now = performance.now();
+    const step = wheelStep(e.deltaY, now - lastWheel.current);
+    lastWheel.current = now;
+    stepMaster(step);
+  };
+
+  const toggleMute = () => {
+    ipc
+      .audioSetMute(null)
+      .then(setAudio)
+      .catch((e) => setError(errorMessage(e)));
+  };
+
   useEffect(() => {
     if (!state.available) setOpen(false);
   }, [state.available]);
+
+  const menuItems: MenuItem[] = [
+    { id: "mixer", label: t("volume.mixer"), icon: SlidersVertical, onSelect: () => void ipc.openTarget("ms-settings:apps-volume").catch(() => undefined) },
+    { id: "sound", label: t("volume.soundSettings"), icon: Settings, onSelect: () => void ipc.openTarget("ms-settings:sound").catch(() => undefined) },
+    {
+      id: "quick-mixer",
+      label: t("volume.quickMixer"),
+      icon: AudioLines,
+      disabled: !state.available,
+      separatorBefore: true,
+      onSelect: () => setOpen(true),
+    },
+    {
+      id: "mute",
+      label: state.muted ? t("volume.unmute") : t("volume.mute"),
+      icon: state.muted ? Volume2 : VolumeX,
+      disabled: !state.available,
+      onSelect: toggleMute,
+    },
+  ];
 
   const label = state.available ? (state.muted ? t("volume.muted") : `${shown}%`) : "–";
   const wide = span !== "1x1";
@@ -335,98 +487,46 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
   return (
     <>
       <WidgetCard
-          span={span}
-          cardRef={ref}
-          title={error ?? (state.available ? `${state.deviceName} · ${label}` : t("volume.unavailable"))}
-          onClick={() => !preview && state.available && setOpen((o) => !o)}
-          onWheel={onCardWheel}
-          className="cursor-pointer gap-2"
-          fit="icon"
-        >
-          <div data-testid="volume-widget" className={`flex min-w-0 items-center gap-2 ${wide ? "w-full" : "justify-center"}`}>
-            <VolumeGlyph level={state.available ? level : "muted"} size={wide ? 18 : 17} />
-            {wide ? (
-              <div className="min-w-0 flex-1 leading-tight">
-                <div className="flex items-baseline justify-between gap-1">
-                  <span className="truncate font-semibold">{t("volume.title")}</span>
-                  <span className="shrink-0 font-semibold tabular-nums">{label}</span>
-                </div>
-                <div className="mt-1 h-1 w-full overflow-hidden rounded-full" style={{ background: "var(--lb-track)" }}>
-                  <div
-                    className="h-full rounded-full transition-[width] duration-150"
-                    style={{ width: `${state.muted ? 0 : shown}%`, background: "var(--lb-accent)" }}
-                  />
-                </div>
+        span={span}
+        cardRef={ref}
+        title={error ?? (state.available ? `${state.deviceName} · ${label}` : t("volume.unavailable"))}
+        onClick={() => !preview && state.available && setOpen((o) => !o)}
+        onContextMenu={(e) => {
+          if (preview) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen(false);
+          setCtx({ x: e.clientX, y: e.clientY });
+        }}
+        onWheel={onCardWheel}
+        className="cursor-pointer gap-2"
+        fit="icon"
+      >
+        <div data-testid="volume-widget" className={`flex min-w-0 items-center gap-2 ${wide ? "w-full" : "justify-center"}`}>
+          <VolumeGlyph level={state.available ? level : "muted"} size={wide ? 18 : 17} />
+          {wide ? (
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="truncate font-semibold">{t("volume.title")}</span>
+                <span className="shrink-0 font-semibold tabular-nums">{label}</span>
               </div>
-            ) : (
-              <StableValue widest="100%" className="font-semibold tabular-nums" style={{ fontSize: "var(--lb-small)" }}>
-                {state.available ? (state.muted ? "0%" : `${shown}%`) : "–"}
-              </StableValue>
-            )}
-          </div>
-        </WidgetCard>
-      <Popover anchor={ref} open={open && !preview} onClose={() => setOpen(false)} width={320}>
-        <div data-testid="volume-popover" className="lb-thin-scroll -me-1.5 flex max-h-[420px] flex-col gap-3 overflow-y-auto pe-1.5">
-          <div className="flex items-center gap-2">
-            <button
-              data-testid="volume-mute"
-              className="lb-icon-btn h-8 w-8 shrink-0"
-              onClick={toggleMute}
-              aria-label={state.muted ? t("volume.unmute") : t("volume.mute")}
-              title={state.muted ? t("volume.unmute") : t("volume.mute")}
-            >
-              <VolumeGlyph level={level} size={17} />
-            </button>
-            <VolumeSlider
-              testId="volume-slider"
-              // A drag while muted moves the knob at once (the backend un-mutes on a level above 0, #31).
-              value={state.muted && pending === null ? 0 : shown}
-              onChange={setVolume}
-              onStep={stepMaster}
-              label={t("volume.title")}
-            />
-            <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{state.muted && pending === null ? "0%" : `${shown}%`}</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
-              {t("volume.output")}
-            </div>
-            <div data-testid="volume-devices" className="flex flex-col gap-0.5">
-              {state.devices.map((d) => (
-                <button
-                  key={d.id}
-                  data-testid="volume-device"
-                  className="lb-row flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
-                  data-active={d.isDefault}
-                  style={{ color: "var(--lb-text)" }}
-                  onClick={() => pickDevice(d.id)}
-                >
-                  <Speaker size={14} className="shrink-0 lb-muted" />
-                  <span className="min-w-0 flex-1 truncate">{d.name || t("volume.unknownDevice")}</span>
-                  {d.isDefault && <Check size={14} className="shrink-0" style={{ color: "var(--lb-accent)" }} />}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div data-testid="volume-apps" className="flex flex-col gap-0.5">
-            <div className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
-              {t("volume.apps")}
-            </div>
-            {apps.length === 0 && (
-              <div className="px-1 py-1 lb-muted" style={{ fontSize: "var(--lb-small)" }}>
-                {t("volume.noApps")}
+              <div className="mt-1 h-1 w-full overflow-hidden rounded-full" style={{ background: "var(--lb-track)" }}>
+                <div
+                  className="h-full rounded-full transition-[width] duration-150"
+                  style={{ width: `${state.muted ? 0 : shown}%`, background: "var(--lb-accent)" }}
+                />
               </div>
-            )}
-            {apps.map((app) => (
-              <AppVolumeRow key={app.pid} app={app} onChanged={setApps} onError={onAppError} />
-            ))}
-          </div>
-          {(error ?? appsError) && (
-            <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "var(--lb-red)" }} title={error ?? appsError ?? ""}>
-              {error ?? appsError}
             </div>
+          ) : (
+            <StableValue widest="100%" className="font-semibold tabular-nums" style={{ fontSize: "var(--lb-small)" }}>
+              {state.available ? (state.muted ? "0%" : `${shown}%`) : "–"}
+            </StableValue>
           )}
         </div>
+      </WidgetCard>
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={menuItems} preferUp={position === "bottom"} onClose={() => setCtx(null)} />}
+      <Popover anchor={ref} open={open && !preview} onClose={() => setOpen(false)} width={320}>
+        <VolumeMixerPanel active={open && !preview} onOpenExternal={(uri) => { setOpen(false); void ipc.openTarget(uri).catch(() => undefined); }} />
       </Popover>
     </>
   );

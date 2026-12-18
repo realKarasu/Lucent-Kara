@@ -261,12 +261,17 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       else void ipc.openWindow("settings").catch((e) => setError(errorMessage(e)));
       return;
     }
+    // A failed Quit is told in a toast: the chevron's dot alone went unnoticed.
+    const fail = (message: string) => {
+      setError(message);
+      if (action === "quit") void ipc.pushToast({ id: `tray-quit-${icon.id}`, title: message, kind: "system" }).catch(() => {});
+    };
     ipc
       .trayIconAction(icon.id, action)
       .then((outcome) => {
-        if (outcome === "stillOpen") setError(t("tray.stillOpen", { name: icon.name }));
+        if (outcome === "stillOpen") fail(t("tray.stillOpen", { name: icon.name }));
       })
-      .catch((e) => setError(`${icon.name} : ${errorMessage(e)}`))
+      .catch((e) => fail(`${icon.name} : ${errorMessage(e)}`))
       .finally(() => {
         if (action === "quit") {
           holdOpenUntil.current = Date.now() + 1500;

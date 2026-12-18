@@ -24,7 +24,7 @@ use crate::win32::tray_icons::{self, TrayIcon};
 use crate::win32::media_smtc::{self, MediaCommand, MediaState};
 use crate::win32::taskbar::{self, TaskbarMode};
 use crate::win32::telemetry;
-use crate::win32::window_manager::{self, DockLayout, HitRect};
+use crate::win32::window_manager::{self, DockLayout, HitRect, MonitorInfo};
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -54,6 +54,7 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     if previous.position != settings.position
         || previous.size != settings.size
         || previous.monitor != settings.monitor
+        || previous.monitor_pinned != settings.monitor_pinned
         || previous.dock_all_monitors != settings.dock_all_monitors
         || previous.dock_offset != settings.dock_offset
         || previous.full_width != settings.full_width
@@ -79,10 +80,13 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         crate::win32::win_key::set_enabled(&app, None); // never wait on the dock to give Start back
     }
     crate::win32::os::set_eco_setting(settings.eco_mode);
-    if previous.theme != settings.theme || previous.clear_mode != settings.clear_mode || previous.capture_visible != settings.capture_visible
+    if previous.theme != settings.theme
+        || previous.clear_mode != settings.clear_mode
+        || previous.capture_visible != settings.capture_visible
         || previous.glass_all_monitors != settings.glass_all_monitors
+        || previous.dock_all_monitors != settings.dock_all_monitors
     {
-        graphics::configure(&app, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);
+        graphics::configure(&app, settings.uses_glass_capture(), settings.capture_visible, settings.dock_all_monitors && settings.glass_all_monitors);
     }
     let providers_changed = serde_json::to_value(&previous.providers).ok() != serde_json::to_value(&settings.providers).ok();
     if previous.simulation != settings.simulation || providers_changed {
@@ -103,6 +107,11 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
 #[tauri::command]
 pub fn get_dock_layout(app: AppHandle) -> Result<DockLayout, String> {
     window_manager::layout_windows(&app).ok_or_else(|| "no monitor available".to_string())
+}
+
+#[tauri::command]
+pub fn list_monitors(app: AppHandle) -> Vec<MonitorInfo> {
+    window_manager::list_monitors(&app)
 }
 
 /// `rects` are physical pixels relative to the calling window. `capture_all` makes the whole
@@ -679,6 +688,7 @@ pub async fn open_winx_item(id: String) -> Result<(), String> {
         "terminal" => ("open", "wt.exe", None, SW_SHOWNORMAL),
         "terminal-admin" => ("runas", "wt.exe", None, SW_SHOWNORMAL),
         "taskmgr" => ("open", "taskmgr.exe", None, SW_SHOWNORMAL),
+        "volume-mixer" => ("open", "ms-settings:apps-volume", None, SW_SHOWNORMAL),
         "settings" => ("open", "ms-settings:", None, SW_SHOWNORMAL),
         "explorer" => ("open", "explorer.exe", None, SW_SHOWNORMAL),
         "search" => return win_combo(0x53), // Win+S: ms-search: is not a registered protocol
